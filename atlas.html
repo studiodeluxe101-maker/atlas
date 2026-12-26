@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Atlas voice assistant</title>
+<style>
+:root{color-scheme:light;--bg:#eef2f7;--fg:#14233b;--card:#fff;--line:#c5cfde;--acc:#1f5fbf;--on:#fff}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#0f1a2c;--fg:#e4ecf7;--card:#182740;--line:#31466b;--acc:#8ab8ff;--on:#0f1a2c}}
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:40rem;padding:1.25rem;background:var(--bg);color:var(--fg);font:16px/1.5 "Trebuchet MS",system-ui,sans-serif}
+h1{font-size:2.4rem;margin:0}
+button,input,textarea{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:.55rem .8rem}
+button{cursor:pointer}
+#mic{display:block;width:9rem;height:9rem;border-radius:50%;margin:1.5rem auto;border:6px solid var(--acc);font-size:1.15rem}
+#mic.on{background:var(--acc);color:var(--on)}
+form{display:flex;gap:.5rem}
+form input{flex:1;min-width:0}
+#log{list-style:none;padding:0}
+#log li{padding:.4rem 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+a{color:var(--acc)}
+details{margin-top:1rem}
+textarea{width:100%;min-height:5rem}
+</style>
+</head>
+<body>
+<h1>Atlas</h1>
+<p id="status">Press the button, then say “Atlas open YouTube”.</p>
+<button id="mic">Start listening</button>
+<form id="form"><input id="typed" placeholder="Or type a command, e.g. add task call bank" aria-label="Command"><button>Run</button></form>
+<ul id="log" aria-live="polite"></ul>
+
+<details><summary>Files</summary>
+<p>Choose a folder once each time you open this page, then say “Atlas find file …”.</p>
+<input type="file" id="folder" webkitdirectory multiple>
+</details>
+<details><summary>Contacts and shortcuts</summary>
+<p>Contacts, one per line: name = number with country code</p>
+<textarea id="contacts"></textarea>
+<p>Shortcuts, one per line: what you say = command</p>
+<textarea id="words"></textarea>
+</details>
+
+<script>
+const $ = id => document.getElementById(id);
+const SITES = {youtube:"https://youtube.com",instagram:"https://instagram.com",facebook:"https://facebook.com",
+  linkedin:"https://linkedin.com",twitter:"https://x.com",whatsapp:"https://web.whatsapp.com",gmail:"https://mail.google.com"};
+const SAFE = /\.(pdf|png|jpe?g|gif|webp|txt|mp3|mp4|wav)$/i;
+const get = (k,d) => { try { return JSON.parse(localStorage.getItem("atlas_"+k)) ?? d } catch { return d } };
+const set = (k,v) => { try { localStorage.setItem("atlas_"+k, JSON.stringify(v)) } catch { log("Could not save in this browser") } };
+let files = [], listening = false, speaking = false, rec;
+
+function log(text, url, label) {
+  const li = document.createElement("li");
+  li.textContent = text + " ";
+  if (url) {
+    const a = document.createElement("a");
+    a.href = url; a.target = "_blank"; a.textContent = label || "Open link";
+    li.append(a);
+  }
+  $("log").prepend(li);
+}
+function say(text) {
+  log("Atlas: " + text);
+  if (!window.speechSynthesis) return;
+  const u = new SpeechSynthesisUtterance(text);
+  speaking = true;
+  if (rec) rec.abort();            // ignore its own voice
+  u.onend = u.onerror = () => { speaking = false; startRec() };
+  speechSynthesis.speak(u);
+}
+function openUrl(url, msg) {
+  const w = window.open(url, "_blank");
+  log(w ? msg : "Popup blocked. Allow popups, or click:", url);
+  say(w ? msg : "Please click the link");
+}
+const pairs = text => Object.fromEntries(text.split("\n").filter(l => l.includes("="))
+  .map(l => { const i = l.indexOf("="); return [l.slice(0,i).trim().toLowerCase(), l.slice(i+1).trim()] }));
+
+function run(cmd) {
+  const words = pairs($("words").value);
+  if (Object.hasOwn(words, cmd)) cmd = words[cmd].toLowerCase();
+  const tasks = get("tasks", []);
+  let m;
+  if ((m = cmd.match(/^(open|find) file (.+)/))) {
+    if (!files.length) return say("Choose a folder first");
+    const q = m[2].split(" ");
+    const hits = files.filter(f => q.every(w => f.name.toLowerCase().includes(w)))
+      .sort((a,b) => b.lastModified - a.lastModified);
+    if (!hits.length) return say("No file found");
+    say(hits.length + " files found");
+    hits.slice(0,5).reverse().forEach(f => SAFE.test(f.name)
+      ? log(f.webkitRelativePath || f.name, URL.createObjectURL(f), "Open")
+      : log((f.webkitRelativePath || f.name) + " (open from File Explorer)"));
+  } else if (cmd.startsWith("open ") && Object.hasOwn(SITES, cmd.slice(5).replace(/ /g,""))) {
+    openUrl(SITES[cmd.slice(5).replace(/ /g,"")], "Opening " + cmd.slice(5));
+  } else if (cmd.startsWith("play ")) {
+    openUrl("https://www.youtube.com/results?search_query=" + encodeURIComponent(cmd.slice(5)), "Searching " + cmd.slice(5));
+  } else if ((m = cmd.match(/^message (.+?) saying (.+)/))) {
+    const list = pairs($("contacts").value);
+    if (!Object.hasOwn(list, m[1])) return say(m[1] + " is not in contacts");
+    openUrl("https://wa.me/" + list[m[1]].replace(/\D/g,"") + "?text=" + encodeURIComponent(m[2]), "Message ready. Press send");
+  } else if (cmd.startsWith("add task ")) {
+    tasks.push({date: new Date().toLocaleDateString("en-CA"), task: cmd.slice(9)});
+    set("tasks", tasks); say("Added");
+  } else if (cmd === "my schedule" || cmd === "my tasks") {
+    say(tasks.slice(-7).map(t => t.task).join(". ") || "No tasks");
+  } else if (cmd === "clear tasks") {
+    set("tasks", []); say("Cleared");
+  } else if (cmd === "time") {
+    say(new Date().toLocaleTimeString("en-IN", {hour:"2-digit", minute:"2-digit", hour12:true}));
+  } else if (cmd === "lock") {
+    say("A web page cannot lock the computer. Press Windows and L");
+  } else if (cmd === "stop") {
+    stop(); say("Bye");
+  } else say("I did not understand");
+}
+
+const clean = s => s.toLowerCase().replace(/[^\p{L}\p{N}\s=]/gu, "").replace(/\s+/g, " ").trim();
+function startRec() { if (listening && !speaking) { try { rec.start() } catch {} } }
+function stop() {
+  listening = false; if (rec) rec.abort();
+  $("mic").classList.remove("on"); $("mic").textContent = "Start listening";
+  $("status").textContent = "Stopped.";
+}
+
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+if (SR) {
+  rec = new SR();
+  rec.lang = "en-IN";
+  rec.onresult = e => {
+    if (speaking) return;
+    const text = clean(e.results[e.results.length-1][0].transcript);
+    log("Heard: " + text);
+    const wake = text.match(/^(atlas|at last|atlus)\b/);
+    if (wake) run(text.slice(wake[0].length).trim());
+  };
+  rec.onerror = e => {
+    if (e.error === "no-speech" || e.error === "aborted") return;
+    stop();
+    $("status").textContent = "Mic problem: " + e.error + ". Allow the microphone and check your internet.";
+  };
+  rec.onend = startRec;
+} else {
+  $("mic").disabled = true;
+  $("status").textContent = "Voice needs Chrome or Edge. Typed commands still work.";
+}
+
+$("mic").onclick = () => {
+  if (listening) return stop();
+  listening = true;
+  $("mic").classList.add("on"); $("mic").textContent = "Stop listening";
+  $("status").textContent = "Listening. Start every command with “Atlas”.";
+  startRec();
+};
+$("form").onsubmit = e => {
+  e.preventDefault();
+  const c = clean($("typed").value).replace(/^atlas /, "");
+  if (c) run(c);
+  $("typed").value = "";
+};
+$("folder").onchange = e => { files = [...e.target.files]; log(files.length + " files ready") };
+for (const id of ["contacts","words"]) {
+  $(id).value = get(id, id === "contacts" ? "amma = 910000000000" : "");
+  $(id).oninput = () => set(id, $(id).value);
+}
+</script>
+</body>
+</html>
